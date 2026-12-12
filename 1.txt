@@ -1,0 +1,248 @@
+-- ==========================================
+-- 圣地亚哥 静默版 V3 (防自杀 / 纯发包 / 内存范围)
+-- ==========================================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UIS = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+local Config = {
+    ESP = true,
+    Aimbot = true,
+    SilentAim = true,  -- 子追（拦截射线）
+    Hitbox = false,    -- 范围（内存修改，不发包）
+    CarSpeed = false,
+    Aimbot_FOV = 300,
+    Aimbot_Smooth = 0.35
+}
+
+-- ==========================================
+-- 1. 安全透视（不修改任何实体属性，防自杀）
+-- ==========================================
+local ESP_Gui = Instance.new("ScreenGui")
+ESP_Gui.Name = "SD_ESP_V3"
+ESP_Gui.ResetOnSpawn = false
+ESP_Gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+local Drawings = {}
+
+local function GetRealParts(char)
+    -- 有些反作弊服把模型藏在特殊名字的 Part 里
+    local head = char:FindFirstChild("Head") or char:FindFirstChild("head") or char:FindFirstChild("Face")
+    local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+    
+    -- 如果找不到头，遍历找最高的
+    if not head then
+        local hY = -math.huge
+        for _, v in pairs(char:GetChildren()) do
+            if v:IsA("BasePart") and v.Position.Y > hY then hY = v.Position.Y head = v end
+        end
+    end
+    if not torso then torso = head end
+    return head, torso
+end
+
+local function CreateESP(p)
+    if Drawings[p] then return Drawings[p] end
+    local box = Instance.new("Frame", ESP_Gui)
+    box.BackgroundTransparency = 1
+    local stroke = Instance.new("UIStroke", box)
+    stroke.Thickness = 2
+    stroke.Color = Color3.fromRGB(0, 255, 100)
+    local name = Instance.new("TextLabel", box)
+    name.Size = UDim2.new(1, 0, 0, 14)
+    name.Position = UDim2.new(0, 0, 0, -16)
+    name.BackgroundTransparency = 1
+    name.TextColor3 = Color3.new(1,1,1)
+    name.TextSize = 12
+    name.TextStrokeTransparency = 0
+    Drawings[p] = {box = box, stroke = stroke, name = name}
+    return Drawings[p]
+end
+
+-- ==========================================
+-- 2. 内存级范围（绝不改变 Size，只改 Raycast 判定）
+-- ==========================================
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    local method = getnamecallmethod()
+    
+    -- 核心 A：范围（拦截射线，让原本打不中的射线变成打中）
+    if method == "Raycast" or method == "FindPartOnRay" then
+        local args = {...}
+        
+        if Config.SilentAim and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+            -- 子追逻辑
+            local closest = Config.Aimbot_FOV
+            local target = nil
+            local screenCenter = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+            
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.Character then
+                    local head = GetRealParts(p.Character)
+                    if head then
+                        local pos, onScreen = Camera:WorldToViewportPoint(head.Position)
+                        if onScreen then
+                            local dist = (Vector2.new(pos.X, pos.Y) - screenCenter).Magnitude
+                            if dist < closest then
+                                closest = dist target = head
+                            end
+                        end
+                    end
+                end
+            end
+            
+            if target then
+                if method == "Raycast" then
+                    args[2] = (target.Position - args[1]).Unit * args[2].Magnitude
+                    return oldNamecall(self, unpack(args))
+                end
+            end
+        end
+    end
+    
+    return oldNamecall(self, ...)
+end)
+
+-- ==========================================
+-- 3. 主循环 (透视 + 平滑自瞄)
+-- ==========================================
+RunService.RenderStepped:Connect(function()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local head, torso = GetRealParts(p.Character)
+                local d = CreateESP(p)
+                if head and torso and Config.ESP then
+                    local top, on1 = Camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.5, 0))
+                    local bot, on2 = Camera:WorldToViewportPoint(torso.Position - Vector3.new(0, 2.5, 0))
+                    if on1 and on2 and top.Y < bot.Y then
+                        local h = math.abs(top.Y - bot.Y)
+                        local w = h * 0.5
+                        d.box.Visible = true
+                        d.box.Size = UDim2.fromOffset(w, h)
+                        d.box.Position = UDim2.fromOffset(top.X - w/2, top.Y)
+                        d.name.Text = p.Name
+                    else
+                        d.box.Visible = false
+                    end
+                else
+                    d.box.Visible = false
+                end
+            else
+                if Drawings[p] then Drawings[p].box.Visible = false end
+            end
+        end
+    end
+
+    -- 视角自瞄（不开子追时生效）
+    if Config.Aimbot and not Config.SilentAim then
+        local closest = nil
+        local minDist = Config.Aimbot_FOV
+        local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and p.Character then
+                local head = GetRealParts(p.Character)
+                if head then
+                    local pos, onScreen = Camera:WorldToViewportPoint(head.Position)
+                    if onScreen then
+                        local d = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                        if d < minDist then minDist = d closest = head end
+                    end
+                end
+            end
+        end
+        if closest then
+            Camera.CFrame = Camera.CFrame:Lerp(CFrame.lookAt(Camera.CFrame.Position, closest.Position), Config.Aimbot_Smooth)
+        end
+    end
+end)
+
+-- ==========================================
+-- 4. 车辆加速 (防检测版)
+-- ==========================================
+RunService.Heartbeat:Connect(function()
+    if not Config.CarSpeed then return end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.SeatPart then
+        local vehicle = hum.SeatPart.Parent
+        for _, obj in ipairs(vehicle:GetDescendants()) do
+            if obj:IsA("VehicleSeat") then
+                -- 不要改太猛，改太大容易翻车
+                obj.MaxSpeed = 100
+                obj.Torque = 50
+            end
+        end
+    end
+end)
+
+-- ==========================================
+-- 5. UI 面板
+-- ==========================================
+local ui = Instance.new("ScreenGui", LocalPlayer:WaitForChild("PlayerGui"))
+ui.Name = "SD_UI_V3"
+local frame = Instance.new("Frame", ui)
+frame.Size = UDim2.fromOffset(160, 240)
+frame.Position = UDim2.fromOffset(20, 20)
+frame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+frame.Active = true
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+-- 拖动
+local dragging, dragStart, startPos
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+    end
+end)
+frame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        if dragging then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end
+end)
+frame.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+-- 关闭
+local closeBtn = Instance.new("TextButton", frame)
+closeBtn.Size = UDim2.fromOffset(20, 20)
+closeBtn.Position = UDim2.new(1, -24, 0, 4)
+closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1,1,1)
+closeBtn.MouseButton1Click:Connect(function() frame.Visible = false end)
+
+local function CreateToggle(y, text, key)
+    local btn = Instance.new("TextButton", frame)
+    btn.Size = UDim2.new(1, -20, 0, 25)
+    btn.Position = UDim2.fromOffset(10, y)
+    btn.BackgroundColor3 = Config[key] and Color3.fromRGB(60, 180, 60) or Color3.fromRGB(60, 60, 70)
+    btn.TextColor3 = Color3.new(1,1,1)
+    btn.Text = text .. (Config[key] and " [开]" or " [关]")
+    btn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+    
+    btn.MouseButton1Click:Connect(function()
+        Config[key] = not Config[key]
+        btn.Text = text .. (Config[key] and " [开]" or " [关]")
+        btn.BackgroundColor3 = Config[key] and Color3.fromRGB(60, 180, 60) or Color3.fromRGB(60, 60, 70)
+    end)
+end
+
+CreateToggle(35, "透视", "ESP")
+CreateToggle(66, "视角自瞄", "Aimbot")
+CreateToggle(97, "子弹追踪", "SilentAim")
+CreateToggle(128, "车辆加速", "CarSpeed")
+
+print("[SD] V3 静默版加载完成，无物理修改，防止自杀。")
